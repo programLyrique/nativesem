@@ -1202,15 +1202,112 @@ and aux_switch_statement (switch_stmt: switch_statement) =
         | A.Seq stmts -> (pos, A.Seq (stmts @ [ stmt ]))
         | _ -> (pos, A.Seq [ (pos, body) ; stmt ])
       in
-      let lst = List.fold_left (fun acc ((_, item) as stmt) ->
-        match item, acc with
-        | (A.Case _ | A.Default _), _ -> stmt :: acc
-        | _, (pos, A.Case (e, body)) :: rest -> (pos, A.Case (e, append body stmt)) :: rest
-        | _, (pos, A.Default body) :: rest -> (pos, A.Default (append body stmt)) :: rest
-        | _, _ -> acc
-      ) [] lst |> List.rev in
+      (* A goto label on a case ([none: default:]) is not part of the case
+         before it: the case starts there, and the label is kept aside
+         (see [switch_gotos]). *)
+      let rec unlabel = function
+        | _, A.Labeled (l, c) -> let ls, c = unlabel c in l :: ls, c
+        | c -> [], c in
+      let is_case stmt = match unlabel stmt with
+        | _, (_, (A.Case _ | A.Default _)) -> true
+        | _ -> false in
+      (* tree-sitter puts the statements after [case X:] in its node, so a
+         labeled case ([none: default:]) can be one of them: the case's body
+         is cut there, and that case and what follows it come after it. *)
+      let rec explode ((_, item) as stmt) =
+        let split mk (bpos, body) =
+          match body with
+          | A.Seq items when List.exists is_case items ->
+            let rec go before = function
+              | x :: rest when is_case x -> List.rev before, x :: rest
+              | x :: rest -> go (x :: before) rest
+              | [] -> List.rev before, [] in
+            let before, after = go [] items in
+            mk (bpos, A.Seq before) :: List.concat_map explode after
+          | _ -> [ stmt ] in
+        match item with
+        | A.Case (e, body) -> split (fun b -> (fst stmt, A.Case (e, b))) body
+        | A.Default body -> split (fun b -> (fst stmt, A.Default b)) body
+        | A.Labeled (l, c) ->
+          (match explode c with
+           | first :: rest -> (fst stmt, A.Labeled (l, first)) :: rest
+           | [] -> [ stmt ])
+        | _ -> [ stmt ] in
+      let lst = List.concat_map explode lst in
+      let labels, lst = List.fold_left (fun (labels, acc) stmt ->
+        match unlabel stmt, acc with
+        | (ls, ((_, (A.Case _ | A.Default _)) as case)), _ ->
+          (List.map (fun l -> l, List.length acc) ls @ labels, case :: acc)
+        | _, (pos, A.Case (e, body)) :: rest -> labels, (pos, A.Case (e, append body stmt)) :: rest
+        | _, (pos, A.Default body) :: rest -> labels, (pos, A.Default (append body stmt)) :: rest
+        | _, _ -> labels, acc
+      ) ([], []) lst in
+      let lst = switch_gotos labels (List.rev lst) in
       (Position.join (loc_to_pos loc1) pos, A.Switch (expr, lst))
   | _ -> failwith "Unexpected body in switch statement"
+
+(* The [goto]s of a switch's cases to a label of one of its cases, at the
+   start of it ([none: default: ...], [labels]: its labels and the index of
+   its case) or of its body ([default: error: ...]). The blocks [goto]s are
+   lowered to ([PAst.label_blocks]) cannot enter a case, so a [goto L] is
+   replaced by a copy of the body of L's case, in a block, when that body
+   ends with a [return] and has no [break] or [continue] outside a loop or
+   switch of its own: the copy then does what the jump does, wherever the
+   [goto] is. Otherwise (e.g. a body that ends with a call of a function that
+   does not return), and for a body of more than [max_copied] nodes, the
+   [goto] stays a no-op, with a warning. (A copy followed by a [break] would
+   do for the last case, but a [break] below the top level of a case is not
+   supported by the lowering of a switch.) Copies are only made for these
+   [goto]s: other switches are unchanged. *)
+and switch_gotos labels cases =
+  let max_copied = 40 in
+  let strip_label body = match body with
+    | _, A.Labeled (_, s) -> Some s
+    | pos, A.Seq ((_, A.Labeled (_, s)) :: rest) -> Some (pos, A.Seq (s :: rest))
+    | _ -> None in
+  let body_of = function
+    | _, (A.Case (_, b) | A.Default b) -> b
+    | c -> c in
+  let label_of = function
+    | _, A.Labeled (l, _) | _, A.Seq ((_, A.Labeled (l, _)) :: _) -> Some l
+    | _ -> None in
+  (* Label -> (index of its case, the body to copy). *)
+  let targets =
+    List.map (fun (l, i) -> l, (i, body_of (List.nth cases i))) labels
+    @ List.concat (List.mapi (fun i c ->
+        let b = body_of c in
+        match label_of b, strip_label b with
+        | Some l, Some b -> [ l, (i, b) ]
+        | _ -> []) cases) in
+  if targets = [] then cases
+  else
+    let rec size e = List.fold_left (fun acc c -> acc + size c) 1 (A.children e) in
+    let rec last = function
+      | _, (A.Seq es | A.Block es) when es <> [] -> last (List.nth es (List.length es - 1))
+      | e -> e in
+    (* A [break] or [continue] of the body itself, not of a loop or switch in it. *)
+    let rec escapes (_, e as node) = match e with
+      | A.Break | A.Next -> true
+      | A.While _ | A.For _ | A.Switch _ -> false
+      | _ -> List.exists escapes (A.children node) in
+    let replacement pos l =
+      match List.assoc_opt l targets with
+      | Some (_, body) when size body <= max_copied
+                           && (match last body with _, A.Return _ -> true | _ -> false)
+                           && not (escapes body) -> Some (pos, A.Block [ body ])
+      | _ -> None in
+    let rec subst (pos, e as node) =
+      match e with
+      | A.Goto l when List.mem_assoc l targets ->
+        (match replacement pos l with
+         | Some r -> r
+         | None ->
+           if !warn_unsupported then
+             Printf.eprintf "Not supported yet: goto %s, a label of a case of the switch; \
+                             treated as a no-op\n" l ;
+           node)
+      | _ -> A.map_children subst node in
+    List.map (fun c -> A.map_children subst c) cases
 
 and aux_labeled_statement (((loc_label, label), (loc_colon, _), body) as labeled_stmt : labeled_statement) =
   (* [label: stmt]: [stmt], the target of the [goto label]s

@@ -12,3 +12,13 @@ cleanup: ([c(..-1)] --> null) & ([c(0..)] --> INT<> with {  }) & ([c_true] --> I
 
 use_try: [c_int_na] --> c_int_na
 
+g: [c_int_na] --> c_int_na
+
+to_default: ([c(2), c_true] --> c(20)) & ([c_true, c_true] --> c(10)) & ([c(2), c_int_na \ c_true] | [c_int_na \ c(1..2), c_int_na] | [c_true, c_int_na \ c_true] --> c_false)
+
+braced: ([c_true, c_true] --> c(10)) & ([c_int_na \ c_true, c_int_na] | [c_true, c_int_na \ c_true] --> c_false)
+
+after_default: ([c_int_na \ c_true] --> c(-1)) & ([c_true] --> c_true | c(-1))
+
+no_return: ([c_int_na \ c_true] --> c_int_na) & ([c_true] --> c_bool)
+
