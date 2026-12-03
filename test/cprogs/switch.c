@@ -106,3 +106,31 @@ int case_in_if(enum pp_case ce)
         return 0;
     }
 }
+
+// A case that falls through runs its own statements first, then those of
+// the next case: 10 or 0 for 1, not 5.
+int fall_through(int c, int len)
+{
+    switch (c) {
+    case 1:
+        if (len) { return 10; } else { return 0; }
+    default:
+        return 5;
+    }
+}
+
+// Through two cases: the assignments in their order, 3 for 1.
+int fall_through_assign(int c)
+{
+    int r = 0;
+    switch (c) {
+    case 1:
+        r = 1;
+    case 2:
+        r = r + 2;
+        break;
+    default:
+        r = -1;
+    }
+    return r;
+}

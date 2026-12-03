@@ -909,7 +909,7 @@ let rec aux_e (eid, _decl, vars, e) =
              match body_e with 
             | _,_,_,Const CNull -> 
               (A.POr (A.PType case_ty, last_case), last_body) :: (List.tl acc)
-            | _ -> let new_body = Eid.unique (), A.Seq (last_body, body) in 
+            | _ -> let new_body = Eid.unique (), A.Seq (body, last_body) in 
               (A.PType case_ty, new_body) :: acc
         in
         (* We start from the reverse list because we want to merge bodies of cases with the one 
