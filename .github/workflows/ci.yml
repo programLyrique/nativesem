@@ -17,7 +17,7 @@ jobs:
       # Rsem's opam file tracks (#main): tyr builds NativeSem and Rsem in one
       # workspace, so the two must agree, and the Dockerfile pins the same.
       SSTT_REF: 33c39aeee2676f5c5c6d6c61a5a1edba862292db
-      MLSEM_REF: 5af789af36043fb7e0488e76c767753425cb7d21
+      MLSEM_REF: 285db18405504ae31d6f6d4d4970572681a31c35
       RSTT_REF: d8e03198b72409cea0035746286e8a7b966b9537
       # bisect_ppx's releases do not build with OCaml 5.5 (they need
       # ppxlib < 0.36): a fork with its PR #448 adapted to OCaml 5.5, as in
